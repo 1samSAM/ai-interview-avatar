@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AI Interviewer Avatar</title>
+  <style>
+    body { 
+      background: #f0f0f0; 
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 20px;
+    }
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      text-align: center;
+    }
+    #avatar { 
+      border: 2px solid #333; 
+      border-radius: 10px;
+      margin: 20px 0;
+    }
+    .controls {
+      margin: 20px 0;
+    }
+    button {
+      padding: 12px 24px;
+      font-size: 16px;
+      margin: 5px;
+      cursor: pointer;
+      border: none;
+      border-radius: 5px;
+      background: #007bff;
+      color: white;
+    }
+    button:hover { background: #0056b3; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    
+    .chat-area {
+      background: white;
+      border: 1px solid #ddd;
+      border-radius: 10px;
+      padding: 20px;
+      margin: 20px 0;
+      text-align: left;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    .message {
+      margin: 10px 0;
+      padding: 10px;
+      border-radius: 5px;
+    }
+    .ai-message {
+      background: #e3f2fd;
+      border-left: 4px solid #2196f3;
+    }
+    .user-message {
+      background: #f3e5f5;
+      border-left: 4px solid #9c27b0;
+    }
+    .status {
+      margin: 10px 0;
+      font-weight: bold;
+    }
+    .listening { color: #f44336; }
+    .processing { color: #ff9800; }
+    .speaking { color: #4caf50; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <h1>AI Interview Assistant</h1>
+  
+  <canvas id="avatar" width="512" height="512"></canvas>
+  
+  <div class="status" id="status">Ready to start interview</div>
+  
+  <div class="controls">
+    <button onclick="startInterview()" id="startBtn">Start Interview</button>
+    <button onclick="listenForResponse()" id="listenBtn" disabled>Answer Question</button>
+    <button onclick="stopInterview()" id="stopBtn" disabled>End Interview</button>
+  </div>
+  
+  <div class="chat-area" id="chatArea">
+    <div class="message ai-message">
+      <strong>AI Interviewer:</strong> Welcome! Click "Start Interview" to begin.
+    </div>
+  </div>
+  
+  <audio id="audio" preload="auto"></audio>
+</div>
+
+<script>
+const canvas = document.getElementById("avatar");
+const ctx = canvas.getContext("2d");
+const audio = document.getElementById("audio");
+const chatArea = document.getElementById("chatArea");
+const status = document.getElementById("status");
+
+// Load avatar assets
+const loadImage = (src) => {
+  const img = new Image();
+  img.src = src;
+  return img;
+};
+
+const base = loadImage("assets/baseface.png");
+const eyes = {
+  open: loadImage("assets/eye_left_open.png"),
+  half: loadImage("assets/eye_left_half.png"),
+  close: loadImage("assets/eye_left_close.png")
+};
+const eyesRight = {
+  open: loadImage("assets/eye_right_open.png"),
+  half: loadImage("assets/eye_right_half.png"),
+  close: loadImage("assets/eye_right_close.png")
+};
+const mouth = {
+  rest: loadImage("assets/mouth_rest.png"),
+  "00": loadImage("assets/mouth_00.png"),
+  E: loadImage("assets/mouth_E.png"),
+  O: loadImage("assets/mouth_O.png"),
+  OH: loadImage("assets/mouth_OH.png"),
+  FV: loadImage("assets/mouth_FV.png"),
+  L: loadImage("assets/mouth_L.png"),
+  S: loadImage("assets/mouth_S.png"),
+  TH: loadImage("assets/mouth_TH.png")
+};
+
+let timeline = [];
+let isPlaying = false;
+let recognition;
+
+// Speech Recognition Setup
+if ('webkitSpeechRecognition' in window) {
+  recognition = new webkitSpeechRecognition();
+  recognition.continuous = false;
+  recognition.interimResults = false;
+  recognition.lang = 'en-US';
+}
+
+function updateStatus(message, className = '') {
+  status.textContent = message;
+  status.className = `status ${className}`;
+}
+
+function addMessage(message, isAI = true) {
+  const messageDiv = document.createElement('div');
+  messageDiv.className = `message ${isAI ? 'ai-message' : 'user-message'}`;
+  messageDiv.innerHTML = `<strong>${isAI ? 'AI Interviewer' : 'You'}:</strong> ${message}`;
+  chatArea.appendChild(messageDiv);
+  chatArea.scrollTop = chatArea.scrollHeight;
+}
+
+function getCurrentViseme(time) {
+  for (let v of timeline) {
+    if (time >= v.start && time <= v.end) {
+      return v.viseme;
+    }
+  }
+  return "rest";
+}
+
+function getBlinkState() {
+  const blinkCycle = Math.floor(Date.now() / 100) % 40;
+  if (blinkCycle === 0) return "close";
+  if (blinkCycle === 1) return "half";
+  return "open";
+}
+
+function render() {
+  ctx.clearRect(0, 0, 512, 512);
+  
+  // Always draw all layers when rendering
+  if (base.complete) {
+    ctx.drawImage(base, 0, 0, 512, 512);
+  }
+  
+  const blinkState = getBlinkState();
+  if (eyes[blinkState] && eyes[blinkState].complete) {
+    ctx.drawImage(eyes[blinkState], 0, 0, 512, 512);
+  }
+  if (eyesRight[blinkState] && eyesRight[blinkState].complete) {
+    ctx.drawImage(eyesRight[blinkState], 0, 0, 512, 512);
+  }
+  
+  // Show mouth based on audio state
+  if (isPlaying && audio.currentTime > 0) {
+    const currentTime = audio.currentTime;
+    const viseme = getCurrentViseme(currentTime);
+    const mouthImage = mouth[viseme];
+    if (mouthImage && mouthImage.complete) {
+      ctx.drawImage(mouthImage, 0, 0, 512, 512);
+    } else if (mouth.rest && mouth.rest.complete) {
+      ctx.drawImage(mouth.rest, 0, 0, 512, 512);
+    }
+  } else {
+    // Always show rest mouth when not playing
+    if (mouth.rest && mouth.rest.complete) {
+      ctx.drawImage(mouth.rest, 0, 0, 512, 512);
+    }
+  }
+  
+  requestAnimationFrame(render);
+}
+
+async function startInterview() {
+  updateStatus("Starting interview...", "processing");
+  
+  try {
+    // Call Python backend to generate first question
+    const response = await fetch('/start_interview', { method: 'POST' });
+    const data = await response.json();
+    
+    addMessage(data.question);
+    await playAvatarResponse();
+    
+    document.getElementById("startBtn").disabled = true;
+    document.getElementById("listenBtn").disabled = false;
+    document.getElementById("stopBtn").disabled = false;
+    
+  } catch (error) {
+    console.error("Error:", error);
+    updateStatus("Please run: python -m http.server 8000", "");
+    addMessage("Please start the Python server first: python ai_interviewer.py");
+  }
+}
+
+async function playAvatarResponse() {
+  try {
+    const response = await fetch("/frontend/visemes.json");
+    timeline = await response.json();
+    
+    audio.src = "/frontend/audio.wav";
+    audio.currentTime = 0;
+    
+    updateStatus("AI is speaking...", "speaking");
+    isPlaying = true;
+    audio.play();
+    render();
+    
+    audio.onended = () => {
+      // Keep animation running for rest display
+      setTimeout(() => {
+        isPlaying = false;
+      }, 2000);
+      
+      updateStatus("Your turn to speak", "");
+    };
+    
+  } catch (error) {
+    console.error("Error loading avatar data:", error);
+    updateStatus("Error loading response", "");
+  }
+}
+
+function listenForResponse() {
+  updateStatus("Recording... Please speak", "listening");
+  document.getElementById("listenBtn").disabled = true;
+  
+  // Use MediaRecorder for audio recording
+  navigator.mediaDevices.getUserMedia({ audio: true })
+    .then(stream => {
+      const mediaRecorder = new MediaRecorder(stream);
+      const audioChunks = [];
+      
+      mediaRecorder.ondataavailable = event => {
+        audioChunks.push(event.data);
+      };
+      
+      mediaRecorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+        
+        // Send to OpenAI STT
+        const formData = new FormData();
+        formData.append('audio', audioBlob, 'recording.webm');
+        
+        updateStatus("Processing your response...", "processing");
+        
+        try {
+          const response = await fetch('/transcribe_audio', {
+            method: 'POST',
+            body: formData
+          });
+          const data = await response.json();
+          
+          if (data.success) {
+            const userResponse = data.transcript;
+            addMessage(userResponse, false);
+            
+            // Send to AI for follow-up question
+            const aiResponse = await fetch('/continue_interview', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ user_response: userResponse })
+            });
+            const aiData = await aiResponse.json();
+            
+            addMessage(aiData.question);
+            await playAvatarResponse();
+          } else {
+            updateStatus("Error transcribing audio", "");
+          }
+          
+        } catch (error) {
+          console.error("Error:", error);
+          updateStatus("Error processing response", "");
+        }
+        
+        document.getElementById("listenBtn").disabled = false;
+        stream.getTracks().forEach(track => track.stop());
+      };
+      
+      mediaRecorder.start();
+      
+      // Stop recording after 10 seconds or on click
+      setTimeout(() => {
+        if (mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+        }
+      }, 10000);
+      
+      // Allow manual stop
+      document.getElementById("listenBtn").onclick = () => {
+        if (mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+        }
+      };
+      
+    })
+    .catch(error => {
+      console.error('Error accessing microphone:', error);
+      updateStatus("Microphone access denied", "");
+      document.getElementById("listenBtn").disabled = false;
+    });
+}
+
+function stopInterview() {
+  isPlaying = false;
+  audio.pause();
+  updateStatus("Interview ended", "");
+  
+  document.getElementById("startBtn").disabled = false;
+  document.getElementById("listenBtn").disabled = true;
+  document.getElementById("stopBtn").disabled = true;
+  
+  // Reset avatar to neutral
+  ctx.clearRect(0, 0, 512, 512);
+  ctx.drawImage(base, 0, 0, 512, 512);
+  ctx.drawImage(eyes.open, 0, 0, 512, 512);
+  ctx.drawImage(eyesRight.open, 0, 0, 512, 512);
+  ctx.drawImage(mouth.rest, 0, 0, 512, 512);
+}
+
+// Initialize
+window.onload = () => {
+  // Wait for all images to load before starting render
+  let loadedImages = 0;
+  const totalImages = 16; // 1 base + 6 eyes + 9 mouth
+  
+  const checkAllLoaded = () => {
+    loadedImages++;
+    console.log(`Loaded ${loadedImages}/${totalImages} images`);
+    if (loadedImages >= totalImages) {
+      console.log("All images loaded, starting render");
+      render();
+    }
+  };
+  
+  base.onload = checkAllLoaded;
+  Object.values(eyes).forEach(img => img.onload = checkAllLoaded);
+  Object.values(eyesRight).forEach(img => img.onload = checkAllLoaded);
+  Object.values(mouth).forEach(img => img.onload = checkAllLoaded);
+};
+</script>
+
+</body>
+</html>
